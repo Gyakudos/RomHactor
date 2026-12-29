@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "romhactor"
-version = "0.1.0"
+version = "001.000.000.2026"
 description = "RomHactor - multi-game ROM modding and native-port toolkit (MML1/MML2 first)"
 readme = "README.md"
 requires-python = ">=3.11"

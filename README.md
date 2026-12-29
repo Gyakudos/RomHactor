@@ -1,5 +1,7 @@
 ﻿# RomHactor
 
+**Version:** 001.000.000.2026 (Major.Minor.Sub.Year)
+
 A multi-game ROM modding and **native-port** toolkit (Windows-first). First targets: **Mega Man Legends 1 & 2 (PS1, US)**.
 
 > **You must provide your own legally obtained ROM/disc image.** RomHactor does **not** include or distribute copyrighted game data.
