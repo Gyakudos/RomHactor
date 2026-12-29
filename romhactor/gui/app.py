@@ -132,9 +132,14 @@ class RomHactorApp(tk.Tk):
         # Bottom status + profiles
         bottom = ttk.Frame(body)
         bottom.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        bottom.columnconfigure(0, weight=1)
-        ttk.Label(bottom, textvariable=self.status_text).grid(row=0, column=0, sticky="w")
-        ttk.Button(bottom, text="Show Supported Games", command=self.show_profiles).grid(row=0, column=1)
+        bottom.columnconfigure(1, weight=1)
+        ttk.Label(bottom, text="Progress:").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.progress = ttk.Progressbar(bottom, orient="horizontal", mode="determinate", maximum=100, length=320)
+        self.progress.grid(row=0, column=1, sticky="ew")
+        self.progress_label = tk.StringVar(value="0%")
+        ttk.Label(bottom, textvariable=self.progress_label, width=8).grid(row=0, column=2, sticky="w", padx=(6, 10))
+        ttk.Label(bottom, textvariable=self.status_text).grid(row=0, column=3, sticky="w")
+        ttk.Button(bottom, text="Show Supported Games", command=self.show_profiles).grid(row=0, column=4, padx=(10, 0))
 
         self._set_info(self._welcome_text())
         self.log(f"{self.variant.title} started.")
@@ -182,10 +187,20 @@ class RomHactorApp(tk.Tk):
         self.info_text.delete("1.0", "end")
         self.info_text.insert("1.0", msg)
 
+    def set_progress(self, value: float, label: str | None = None) -> None:
+        v = max(0.0, min(100.0, float(value)))
+        self.progress["value"] = v
+        self.progress_label.set(f"{int(v)}%" if label is None else label)
+
     def set_busy(self, busy: bool, status: str | None = None) -> None:
         self._busy = busy
         if status:
             self.status_text.set(status)
+        if busy:
+            # indeterminate feel until worker reports; we'll step manually
+            pass
+        else:
+            pass
         self.config(cursor="watch" if busy else "")
 
     def _run_bg(self, status: str, fn, *args):
@@ -193,6 +208,7 @@ class RomHactorApp(tk.Tk):
             messagebox.showinfo(APP_NAME, "An operation is already running.")
             return
         self.set_busy(True, status)
+        self.set_progress(0, "0%")
         self.log(status)
 
         def worker():
@@ -208,8 +224,15 @@ class RomHactorApp(tk.Tk):
         try:
             while True:
                 kind, payload = self._queue.get_nowait()
+                if kind == "progress":
+                    if isinstance(payload, dict):
+                        self.set_progress(payload.get("value", 0), payload.get("label"))
+                        if payload.get("status"):
+                            self.status_text.set(payload["status"])
+                    continue
                 self.set_busy(False, "Ready.")
                 if kind == "err":
+                    self.set_progress(0, "0%")
                     self.log(payload)
                     messagebox.showerror(APP_NAME, "Operation failed. See log for details.")
                 else:
@@ -219,6 +242,10 @@ class RomHactorApp(tk.Tk):
                         self._set_info(payload["info"])
                     if isinstance(payload, dict) and payload.get("status"):
                         self.status_text.set(payload["status"])
+                    if isinstance(payload, dict) and "progress" in payload:
+                        self.set_progress(payload.get("progress", 100), payload.get("progress_label"))
+                    else:
+                        self.set_progress(100, "100%")
         except queue.Empty:
             pass
         self.after(100, self._poll_queue)
@@ -391,10 +418,13 @@ class RomHactorApp(tk.Tk):
         _safe_mkdir(out)
         _safe_mkdir(tracks_dir)
 
+        self._queue.put(("progress", {"value": 2, "label": "2%", "status": "Opening disc image..."}))
         # 1) Extract data track filesystem
         with DiscImage(img) as disc:
             pvd, items = collect_files(disc)
             tracks = disc.all_tracks()
+            files = [it for it in items if not it[1].is_dir]
+            total_files = max(1, len(files))
             count = 0
             total = 0
             for path, rec in items:
@@ -407,13 +437,19 @@ class RomHactorApp(tk.Tk):
                 dest.write_bytes(data)
                 count += 1
                 total += len(data)
+                if count % 10 == 0 or count == total_files:
+                    pct = 5 + (count / total_files) * 75
+                    self._queue.put(("progress", {"value": pct, "label": f"{int(pct)}%", "status": f"Extracting data files... {count}/{total_files}"}))
 
         # honor manual track2 override when CUE gave no/partial tracks
         merged_tracks = self._all_source_tracks(img) or tracks
 
         # 2) Copy/export extra tracks (Track 2 audio etc.)
         track_reports = []
-        for t in merged_tracks:
+        total_tracks = max(1, len(merged_tracks))
+        for i, t in enumerate(merged_tracks, start=1):
+            pct = 80 + (i - 1) / total_tracks * 18
+            self._queue.put(("progress", {"value": pct, "label": f"{int(pct)}%", "status": f"Processing track {t.get('number')}..."}))
             src = Path(t.get("path", ""))
             tnum = t.get("number")
             is_audio = bool(t.get("is_audio"))
@@ -446,6 +482,7 @@ class RomHactorApp(tk.Tk):
                 report["status"] = "copied"
             track_reports.append(report)
 
+        self._queue.put(("progress", {"value": 99, "label": "99%", "status": "Writing manifest..."}))
         manifest = {
             "source_image": str(img),
             "extracted_to": str(out),
@@ -475,7 +512,7 @@ class RomHactorApp(tk.Tk):
             lines.append(f"  Track {r.get('number')}: {r.get('mode','?'):<8} {r.get('status','?'):<12} {size:>12} B  {Path(r.get('source','')).name}{extra}")
         if not track_reports:
             lines.append("  (no separate track files found)")
-        return {"log": f"Extracted {count} data files + {len(track_reports)} track(s) to {project}", "status": f"Extracted {count} files, {len(track_reports)} track(s).", "info": "\n".join(lines)}
+        return {"log": f"Extracted {count} data files + {len(track_reports)} track(s) to {project}", "status": f"Extracted {count} files, {len(track_reports)} track(s).", "info": "\n".join(lines), "progress": 100, "progress_label": "100%"}
 
     # ---------- Run variant ----------
     def prepare_native_port(self) -> None:
