@@ -1,49 +1,64 @@
-﻿# RomBuilder
+﻿# RomHactor
 
-A multi-game ROM modding toolkit (Windows-first), with **Mega Man Legends 1/2 (PS1, NA)** as the first supported targets.
+A multi-game ROM modding and **native-port** toolkit (Windows-first). First targets: **Mega Man Legends 1 & 2 (PS1, US)**.
 
-> **You must provide your own legally obtained ROM/disc image.** This project does **not** include or distribute any copyrighted game data.
+> **You must provide your own legally obtained ROM/disc image.** RomHactor does **not** include or distribute copyrighted game data.
 
-## Current status (v0.1 - foundation)
+## Two variants (same codebase, two modes)
+
+| Variant | Purpose |
+|---|---|
+| **RomHactor Run** | Import your own ROM and (as the engine matures) run it as a **native Windows port** (no emulator). Today: detection + extraction + project pipeline scaffold. |
+| **RomHactor Rebuild** | Mod/build toolkit: inspect/extract assets, apply edits, and (planned) rebuild a bootable image. Also the workspace for creating new content / "Legends 3" on the shared engine. |
+
+## Current status (foundation)
+- Native Windows GUI (tkinter, no extra deps) with **Run** and **Rebuild** modes
 - PS1 disc image reader for **BIN/CUE** (`MODE2/2352`) and ISO (2048)
 - ISO9660/XA filesystem extraction
-- Game detection/profile system (MML1/MML2 US profiles included)
-- CLI for inspecting and extracting disc contents
+- Game detection/profile system (MML1/MML2 US profiles)
+- Project manifest workflow (`romhactor.project.json`)
+
+**Not implemented yet (planned):** per-game format tools (textures/models/scripts/maps), bootable image rebuild, and the native port runtime/engine.
 
 ## Requirements
-- Windows (developed/tested here) with Python 3.11+ (`py -3`)
+- Windows + Python 3.11+ (`py -3`)
 
-## Quick start
+## Run the GUI
 ```powershell
-# List supported game profiles
+# Rebuild (modding/tools) variant
+py -3 -m romhactor --variant rebuild
+# or
+.\run_rebuild.ps1
+
+# Run (native-port) variant
+py -3 -m romhactor --variant run
+# or
+.\run_port.ps1
+```
+
+CLI (foundation):
+```powershell
 py -3 -m rombuilder.cli games
-
-# Detect a disc image
 py -3 -m rombuilder.cli detect "C:\path\to\Mega Man Legends (USA).cue"
-
-# Inspect disc contents
-py -3 -m rombuilder.cli info "C:\path\to\Mega Man Legends (USA).cue"
-
-# Extract the data-track filesystem
 py -3 -m rombuilder.cli extract "C:\path\to\Mega Man Legends (USA).cue" -o .\extracted\mml1
 ```
 
-## Project direction
-1. **Modding foundation:** extract -> understand formats -> edit -> repack/rebuild bootable image.
-2. **Native Windows tool/GUI:** a standalone Windows app (no emulator) for browsing/editing/building projects.
-3. **Native ports / new game:** reverse-engineer assets/formats to power a native MML1/MML2 runtime and, long-term, a Legends 3 project built on the same engine/tools.
+## How "Run" (native port) is meant to work
+1. User selects their own legally obtained MML1/MML2 disc image.
+2. RomHactor detects the game and extracts/converts assets into a project.
+3. The native Windows runtime/engine loads those assets (no emulator, no original EXE executed as-is).
+4. The same engine/toolchain becomes the base for MML2 and for building a new Legends 3 project.
 
-## Supported (initial)
-| Profile | Game | Platform | Region | Serial |
-|---|---|---|---|---|
-| `mml1-ps1-us` | Mega Man Legends | PS1 | US | SLUS-00603 |
-| `mml2-ps1-us` | Mega Man Legends 2 | PS1 | US | SLUS-01140 |
-
-## Legal / safety
-- Do not commit ROMs, ISOs, BIN/CUE files, extracted game assets, or any copyrighted material.
-- This repo contains tools/specs/code only. See `.gitignore` for guarded file types.
+> This is a reverse-engineering/engine project in progress. The GUI and asset pipeline are the foundation; the native runtime comes next.
 
 ## Repo layout
-- `rombuilder/core/` - disc/image IO and core utilities
-- `rombuilder/games/` - per-game profiles and (later) format handlers
-- `rombuilder/cli.py` - CLI entry point
+- `romhactor/` - GUI + app entry (Run/Rebuild variants)
+- `romhactor/core/` - disc/image IO and core utilities
+- `romhactor/games/` - per-game profiles and (later) format handlers
+- `rombuilder/` - existing CLI/foundation modules
+- `run_port.ps1` / `run_rebuild.ps1` - Windows launchers
+
+## Legal / safety
+- No ROMs, ISOs, BIN/CUE files, BIOS files, or extracted game assets are committed.
+- Users must supply their own legally obtained game media.
+- `.gitignore` blocks common ROM/disc/archive/extracted paths.
