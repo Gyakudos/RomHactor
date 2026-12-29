@@ -3,6 +3,7 @@
 import json
 import os
 import queue
+import shutil
 import threading
 import traceback
 from pathlib import Path
@@ -10,7 +11,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from .. import __version__
-from ..core.ps1_disc import DiscImage, collect_files, sanitize_name
+from ..core.ps1_disc import DiscImage, collect_files, sanitize_name, track_path, parse_cue, export_audio_track_as_wav
 from ..games import detect_game, list_profiles
 from ..variants import RUN, REBUILD, get_variant
 
@@ -31,10 +32,12 @@ class RomHactorApp(tk.Tk):
         self.minsize(980, 640)
 
         self.image_path = tk.StringVar()
+        self.track2_path = tk.StringVar()  # optional audio/extra track (e.g. Track 2)
         self.project_dir = tk.StringVar(value=str(Path.cwd() / "projects"))
         self.status_text = tk.StringVar(value="Ready. Select a legally obtained disc image to begin.")
         self.detected_profile = None
         self.detected_info = None
+        self._tracks: list[dict] = []
         self._busy = False
         self._queue: queue.Queue = queue.Queue()
 
@@ -71,15 +74,20 @@ class RomHactorApp(tk.Tk):
         src = ttk.LabelFrame(body, text="Source ROM / Disc Image (user-supplied)", padding=10)
         src.grid(row=0, column=0, sticky="ew")
         src.columnconfigure(1, weight=1)
-        ttk.Label(src, text="Image:").grid(row=0, column=0, sticky="w")
+        ttk.Label(src, text="Image / CUE:").grid(row=0, column=0, sticky="w")
         ttk.Entry(src, textvariable=self.image_path).grid(row=0, column=1, sticky="ew", padx=8)
         ttk.Button(src, text="Browse...", command=self.browse_image).grid(row=0, column=2)
         ttk.Button(src, text="Detect", command=self.detect_image).grid(row=0, column=3, padx=(6, 0))
 
-        ttk.Label(src, text="Project folder:").grid(row=1, column=0, sticky="w", pady=(8, 0))
-        ttk.Entry(src, textvariable=self.project_dir).grid(row=1, column=1, sticky="ew", padx=8, pady=(8, 0))
-        ttk.Button(src, text="Browse...", command=self.browse_project).grid(row=1, column=2, pady=(8, 0))
-        ttk.Button(src, text="Extract Files", command=self.extract_image).grid(row=1, column=3, padx=(6, 0), pady=(8, 0))
+        ttk.Label(src, text="Track 2 (audio):").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(src, textvariable=self.track2_path).grid(row=1, column=1, sticky="ew", padx=8, pady=(8, 0))
+        ttk.Button(src, text="Browse...", command=self.browse_track2).grid(row=1, column=2, pady=(8, 0))
+        ttk.Label(src, text="(auto-filled from CUE)", foreground="#666").grid(row=1, column=3, sticky="w", padx=(6, 0), pady=(8, 0))
+
+        ttk.Label(src, text="Project folder:").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(src, textvariable=self.project_dir).grid(row=2, column=1, sticky="ew", padx=8, pady=(8, 0))
+        ttk.Button(src, text="Browse...", command=self.browse_project).grid(row=2, column=2, pady=(8, 0))
+        ttk.Button(src, text="Extract All", command=self.extract_image).grid(row=2, column=3, padx=(6, 0), pady=(8, 0))
 
         # Variant action bar
         actions = ttk.LabelFrame(body, text="Actions", padding=10)
@@ -238,11 +246,71 @@ class RomHactorApp(tk.Tk):
         if path:
             self.image_path.set(path)
             self.log(f"Selected image: {path}")
+            self._autofill_tracks(Path(path))
+
+    def browse_track2(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Select Track 2 / audio track (BIN/WAV)",
+            filetypes=[("Track/bin/audio", "*.bin *.wav *.raw"), ("All files", "*.*")],
+        )
+        if path:
+            self.track2_path.set(path)
+            self.log(f"Selected track 2: {path}")
+
+    def _autofill_tracks(self, img: Path) -> None:
+        """If a CUE is selected (or a sibling CUE exists), auto-fill track 2 path."""
+        cue = img if img.suffix.lower() == ".cue" else img.with_suffix(".cue")
+        if not cue.exists():
+            # look for any cue next to the image
+            cues = list(img.parent.glob("*.cue"))
+            cue = cues[0] if cues else None
+        if not cue or not cue.exists():
+            return
+        try:
+            tracks = parse_cue(cue)
+        except Exception:
+            return
+        # prefer track 2; otherwise first audio/extra track
+        t2 = next((t for t in tracks if t.number == 2), None)
+        if t2 is None:
+            t2 = next((t for t in tracks if t.number != 1), None)
+        if t2 and t2.file:
+            p = track_path(cue, t2)
+            self.track2_path.set(str(p))
+            self.log(f"Auto-detected track {t2.number} ({t2.mode}): {p.name}")
 
     def browse_project(self) -> None:
         path = filedialog.askdirectory(title="Select project folder")
         if path:
             self.project_dir.set(path)
+
+    def _selected_track2(self) -> Path | None:
+        raw = self.track2_path.get().strip().strip('"')
+        if not raw:
+            return None
+        p = Path(raw)
+        return p if p.exists() else None
+
+    def _all_source_tracks(self, img: Path) -> list[dict]:
+        """Resolve all tracks for the selected image, honoring manual track2 override."""
+        tracks = []
+        try:
+            with DiscImage(img) as disc:
+                tracks = disc.all_tracks()
+        except Exception:
+            tracks = []
+        manual_t2 = self._selected_track2()
+        if manual_t2:
+            # replace or add track 2 entry
+            found = False
+            for t in tracks:
+                if t.get("number") == 2:
+                    t.update({"file": manual_t2.name, "path": str(manual_t2), "exists": True, "size": manual_t2.stat().st_size, "is_audio": True, "is_data": False, "mode": t.get("mode") or "AUDIO"})
+                    found = True
+                    break
+            if not found:
+                tracks.append({"number": 2, "mode": "AUDIO", "file": manual_t2.name, "path": str(manual_t2), "exists": True, "size": manual_t2.stat().st_size, "index01_lba": 0, "is_audio": True, "is_data": False})
+        return sorted(tracks, key=lambda x: x.get("number", 999))
 
     def show_profiles(self) -> None:
         lines = ["Supported game profiles:"]
@@ -264,6 +332,8 @@ class RomHactorApp(tk.Tk):
         prof, info = detect_game(img)
         self.detected_profile = prof
         self.detected_info = info
+        tracks = self._all_source_tracks(img)
+        self._tracks = tracks
         lines = [
             "Detection result",
             "=" * 72,
@@ -275,7 +345,18 @@ class RomHactorApp(tk.Tk):
             f"Files:      {info['file_count']}",
             f"Serials:    {', '.join(info.get('serial_candidates', [])[:8]) or '-'}",
             "",
+            "Tracks:",
         ]
+        if tracks:
+            for t in tracks:
+                status = "OK" if t.get("exists") else "MISSING"
+                size = t.get("size", 0)
+                kind = "AUDIO" if t.get("is_audio") else ("DATA" if t.get("is_data") else t.get("mode",""))
+                lines.append(f"  Track {t.get('number')}: {kind:<6} {status:<7} {size:>12} B  {t.get('file') or Path(t.get('path','')).name}")
+                lines.append(f"           path: {t.get('path')}")
+        else:
+            lines.append("  (no CUE track info found; treating image as a single data track)")
+        lines.append("")
         if prof:
             lines += [
                 f"DETECTED:   {prof.name}",
@@ -289,24 +370,31 @@ class RomHactorApp(tk.Tk):
                 "DETECTED:   UNKNOWN (no matching profile)",
                 "This disc may still be extractable as a generic PS1 ISO9660 image.",
             ]
-        return {"info": "\n".join(lines), "log": f"Detection complete: {(prof.name if prof else 'UNKNOWN')}", "status": f"Detected: {(prof.name if prof else 'UNKNOWN')}"}
+        return {"info": "\n".join(lines), "log": f"Detection complete: {(prof.name if prof else 'UNKNOWN')} ({len(tracks)} track(s))", "status": f"Detected: {(prof.name if prof else 'UNKNOWN')}"}
 
     def extract_image(self) -> None:
         try:
             img = self._selected_image()
-            out = self._project_path() / "extracted"
+            project = self._project_path()
         except Exception as e:
             messagebox.showerror(APP_NAME, str(e))
             return
+        out = project / "extracted"
         if out.exists() and any(out.iterdir()):
             if not messagebox.askyesno(APP_NAME, f"'{out}' is not empty. Extract into it anyway?"):
                 return
-        self._run_bg(f"Extracting {img.name}...", self._extract_worker, img, out)
+        self._run_bg(f"Extracting {img.name} (all tracks)...", self._extract_worker, img, project)
 
-    def _extract_worker(self, img: Path, out: Path) -> dict:
+    def _extract_worker(self, img: Path, project: Path) -> dict:
+        out = project / "extracted"
+        tracks_dir = project / "tracks"
         _safe_mkdir(out)
+        _safe_mkdir(tracks_dir)
+
+        # 1) Extract data track filesystem
         with DiscImage(img) as disc:
             pvd, items = collect_files(disc)
+            tracks = disc.all_tracks()
             count = 0
             total = 0
             for path, rec in items:
@@ -319,16 +407,75 @@ class RomHactorApp(tk.Tk):
                 dest.write_bytes(data)
                 count += 1
                 total += len(data)
+
+        # honor manual track2 override when CUE gave no/partial tracks
+        merged_tracks = self._all_source_tracks(img) or tracks
+
+        # 2) Copy/export extra tracks (Track 2 audio etc.)
+        track_reports = []
+        for t in merged_tracks:
+            src = Path(t.get("path", ""))
+            tnum = t.get("number")
+            is_audio = bool(t.get("is_audio"))
+            is_data = bool(t.get("is_data"))
+            report = {"number": tnum, "mode": t.get("mode"), "source": str(src), "exists": src.exists(), "is_audio": is_audio}
+            if not src.exists():
+                report["status"] = "missing"
+                track_reports.append(report)
+                continue
+            # copy raw track file
+            raw_dest = tracks_dir / src.name
+            if src.resolve() != raw_dest.resolve():
+                shutil.copy2(src, raw_dest)
+            report["copied_to"] = str(raw_dest)
+            report["size"] = src.stat().st_size
+            # also export audio tracks as WAV for easy use in native port/tooling
+            if is_audio:
+                wav_dest = tracks_dir / f"track{int(tnum):02d}.wav"
+                try:
+                    wav_bytes = export_audio_track_as_wav(src, wav_dest)
+                    report["wav"] = str(wav_dest)
+                    report["wav_bytes"] = wav_bytes
+                    report["status"] = "copied+wav"
+                except Exception as e:
+                    report["wav_error"] = str(e)
+                    report["status"] = "copied"
+            elif is_data:
+                report["status"] = "copied(data)"
+            else:
+                report["status"] = "copied"
+            track_reports.append(report)
+
         manifest = {
             "source_image": str(img),
             "extracted_to": str(out),
+            "tracks_dir": str(tracks_dir),
             "file_count": count,
             "total_bytes": total,
             "system_id": pvd["system_id"],
             "volume_id": pvd["volume_id"],
+            "tracks": track_reports,
         }
+        (project / "romhactor.extract.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         (out / "_extract_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        return {"log": f"Extracted {count} files ({total} bytes) to {out}", "status": f"Extracted {count} files.", "info": self.info_text.get("1.0", "end") + f"\n\nLast extract:\n  Files: {count}\n  Bytes: {total}\n  Out:   {out}"}
+
+        lines = [
+            "Extract complete",
+            "=" * 72,
+            f"Source:     {img}",
+            f"Data files: {count} ({total} bytes)",
+            f"Extracted:  {out}",
+            f"Tracks dir: {tracks_dir}",
+            "",
+            "Tracks:",
+        ]
+        for r in track_reports:
+            extra = f" -> wav: {Path(r['wav']).name}" if r.get('wav') else ""
+            size = r.get('size', 0)
+            lines.append(f"  Track {r.get('number')}: {r.get('mode','?'):<8} {r.get('status','?'):<12} {size:>12} B  {Path(r.get('source','')).name}{extra}")
+        if not track_reports:
+            lines.append("  (no separate track files found)")
+        return {"log": f"Extracted {count} data files + {len(track_reports)} track(s) to {project}", "status": f"Extracted {count} files, {len(track_reports)} track(s).", "info": "\n".join(lines)}
 
     # ---------- Run variant ----------
     def prepare_native_port(self) -> None:
@@ -346,7 +493,7 @@ class RomHactorApp(tk.Tk):
         extracted = project / "extracted"
         # extract if needed
         if not extracted.exists() or not any(extracted.iterdir()):
-            self._extract_worker(img, extracted)
+            self._extract_worker(img, project)
         manifest = {
             "project_type": "romhactor-run",
             "variant": "run",

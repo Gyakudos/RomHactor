@@ -48,6 +48,40 @@ def resolve_image(image_path: Path) -> tuple[Path, list[Track]]:
     return (cue if cue.exists() else p), tracks
 
 
+def track_path(cue_or_image: Path, track: Track) -> Path:
+    """Resolve a track's BIN file relative to the CUE/image."""
+    base = cue_or_image.parent if cue_or_image.suffix.lower() == ".cue" else cue_or_image.parent
+    if track.file:
+        cand = base / track.file
+        if cand.exists():
+            return cand
+    return cue_or_image
+
+
+
+
+def export_audio_track_as_wav(bin_path: Path, wav_path: Path) -> int:
+    """Export a raw CD-DA (2352-byte sector) audio BIN as a WAV file.
+    Returns the number of audio bytes written."""
+    import shutil as _shutil
+    data_size = bin_path.stat().st_size
+    if bin_path.suffix.lower() == ".wav":
+        _shutil.copy2(bin_path, wav_path)
+        return data_size
+    with open(bin_path, "rb") as f, open(wav_path, "wb") as out:
+        out.write(b"RIFF")
+        out.write(struct.pack("<I", 36 + data_size))
+        out.write(b"WAVEfmt ")
+        out.write(struct.pack("<IHHIIHH", 16, 1, 2, 44100, 44100 * 4, 4, 16))
+        out.write(b"data")
+        out.write(struct.pack("<I", data_size))
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+    return data_size
+
 class DiscImage:
     """Read-only access to a PS1 data track (BIN/CUE or raw ISO)."""
 
@@ -61,12 +95,37 @@ class DiscImage:
         self._fh = open(self.data_path, "rb")
 
     def _data_path(self) -> Path:
-        if self.track1 and self.track1.file:
-            base = self.cue_path.parent if self.cue_path.suffix.lower() == ".cue" else self.source.parent
-            cand = base / self.track1.file
-            if cand.exists():
-                return cand
+        if self.track1:
+            p = track_path(self.cue_path, self.track1)
+            if p.exists():
+                return p
         return self.source
+
+    def all_tracks(self) -> list[dict]:
+        """Return info for all tracks declared in the CUE (including missing ones)."""
+        out = []
+        for t in self.tracks:
+            p = track_path(self.cue_path, t)
+            out.append({
+                "number": t.number,
+                "mode": t.mode,
+                "file": t.file,
+                "path": str(p),
+                "exists": p.exists(),
+                "size": p.stat().st_size if p.exists() else 0,
+                "index01_lba": t.index01_lba,
+                "is_audio": t.mode.upper() == "AUDIO",
+                "is_data": "MODE" in t.mode.upper() or "ISO" in t.mode.upper(),
+            })
+        # No CUE case: expose the single image as track 1
+        if not out:
+            out.append({
+                "number": 1, "mode": self.mode, "file": self.data_path.name,
+                "path": str(self.data_path), "exists": self.data_path.exists(),
+                "size": self.data_path.stat().st_size if self.data_path.exists() else 0,
+                "index01_lba": 0, "is_audio": False, "is_data": True,
+            })
+        return out
 
     def _guess_mode(self) -> str:
         size = self.source.stat().st_size
