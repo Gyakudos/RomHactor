@@ -1,9 +1,11 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import json
 import os
 import queue
 import shutil
+import subprocess
+import sys
 import threading
 import traceback
 from pathlib import Path
@@ -24,7 +26,7 @@ def _safe_mkdir(p: Path) -> None:
 
 
 class RomHactorApp(tk.Tk):
-    def __init__(self, variant_key: str = "rebuild"):
+    def __init__(self, variant_key: str = "rebuild", project_dir: str | None = None, auto_launch: bool = False):
         super().__init__()
         self.variant = get_variant(variant_key)
         self.title(f"{self.variant.title} v{__version__}")
@@ -33,7 +35,7 @@ class RomHactorApp(tk.Tk):
 
         self.image_path = tk.StringVar()
         self.track2_path = tk.StringVar()  # optional audio/extra track (e.g. Track 2)
-        self.project_dir = tk.StringVar(value=str(Path.cwd() / "projects"))
+        self.project_dir = tk.StringVar(value=str(Path(project_dir) if project_dir else (Path.cwd() / "projects")))
         self.status_text = tk.StringVar(value="Ready. Select a legally obtained disc image to begin.")
         self.detected_profile = None
         self.detected_info = None
@@ -43,6 +45,11 @@ class RomHactorApp(tk.Tk):
 
         self._build_ui()
         self._poll_queue()
+
+        if project_dir:
+            self._load_project_manifest_on_start(Path(project_dir))
+        if auto_launch and project_dir:
+            self.after(300, lambda: self.run_native_port())
 
     # ---------- UI ----------
     def _build_ui(self) -> None:
@@ -95,7 +102,8 @@ class RomHactorApp(tk.Tk):
         if self.variant.key == RUN.key:
             ttk.Button(actions, text="Prepare Native Port Project", command=self.prepare_native_port).grid(row=0, column=0, padx=(0, 8))
             ttk.Button(actions, text="Build / Run (when available)", command=self.run_native_port).grid(row=0, column=1, padx=(0, 8))
-            ttk.Label(actions, text="Run mode: imports your ROM, extracts assets, and will feed the native Windows port runtime.").grid(row=0, column=2, sticky="w")
+            ttk.Button(actions, text="Create Desktop Shortcut", command=self.create_desktop_shortcut).grid(row=0, column=2, padx=(0, 8))
+            ttk.Label(actions, text="Run mode: import ROM, extract assets, play native project. Shortcut boots this project from desktop.").grid(row=0, column=3, sticky="w")
         else:
             ttk.Button(actions, text="New Mod Project", command=self.prepare_mod_project).grid(row=0, column=0, padx=(0, 8))
             ttk.Button(actions, text="Scan Formats (foundation)", command=self.scan_formats).grid(row=0, column=1, padx=(0, 8))
@@ -144,6 +152,26 @@ class RomHactorApp(tk.Tk):
         self._set_info(self._welcome_text())
         self.log(f"{self.variant.title} started.")
         self.log("No ROM is bundled. Import your own legally obtained disc image.")
+
+    def _load_project_manifest_on_start(self, project: Path) -> None:
+        try:
+            manifest = project / "romhactor.project.json"
+            extract_manifest = project / "romhactor.extract.json"
+            data = {}
+            if manifest.exists():
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+            elif extract_manifest.exists():
+                data = json.loads(extract_manifest.read_text(encoding="utf-8"))
+            if data:
+                src = data.get("source_image") or (data.get("info") or {}).get("image")
+                if src:
+                    self.image_path.set(str(src))
+                self.log(f"Loaded project: {project}")
+                name = data.get("detected_name") or "Project"
+                self._set_info(f"Loaded project\n{'='*72}\nProject: {project}\nGame: {name}\nSource: {src or '-'}\n\nUse 'Build / Run (when available)' to open the native player.")
+                self.status_text.set(f"Loaded project: {name}")
+        except Exception as e:
+            self.log(f"Could not load project manifest: {e}")
 
     def _welcome_text(self) -> str:
         lines = [
@@ -589,6 +617,88 @@ class RomHactorApp(tk.Tk):
             messagebox.showerror(APP_NAME, f"Failed to open native player: {e}")
             self.log(f"Failed to open native player: {e}")
 
+    def create_desktop_shortcut(self) -> None:
+        try:
+            project = self._project_path()
+        except Exception as e:
+            messagebox.showerror(APP_NAME, str(e))
+            return
+
+        manifest_path = project / "romhactor.project.json"
+        extract_manifest = project / "romhactor.extract.json"
+        if not manifest_path.exists() and not extract_manifest.exists():
+            messagebox.showinfo(APP_NAME, "No prepared project found. Click 'Prepare Native Port Project' (or Extract) first.")
+            return
+
+        # Determine game name for shortcut
+        data = {}
+        try:
+            if manifest_path.exists():
+                data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            elif extract_manifest.exists():
+                data = json.loads(extract_manifest.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+        game_name = data.get("detected_name") or data.get("volume_id") or "RomHactor Game"
+        safe_name = "".join(c for c in game_name if c not in '\\/:*?"<>|').strip() or "RomHactor Game"
+        shortcut_name = f"{safe_name} (RomHactor).lnk"
+
+        # Build launch command
+        if getattr(sys, "frozen", False):
+            target = sys.executable
+            arguments = f'--variant run --project "{project}" --launch'
+            workdir = str(Path(sys.executable).parent)
+        else:
+            target = sys.executable
+            repo_root = Path(__file__).resolve().parents[2]
+            arguments = f'-m romhactor --variant run --project "{project}" --launch'
+            workdir = str(repo_root)
+
+        # Create shortcut via PowerShell/WScript.Shell (no extra deps)
+        ps = (
+            "param($Name,$Target,$Arguments,$WorkDir,$Icon)\n"
+            "$desktop = [Environment]::GetFolderPath('Desktop')\n"
+            "$path = Join-Path $desktop $Name\n"
+            "$wsh = New-Object -ComObject WScript.Shell\n"
+            "$sc = $wsh.CreateShortcut($path)\n"
+            "$sc.TargetPath = $Target\n"
+            "$sc.Arguments = $Arguments\n"
+            "$sc.WorkingDirectory = $WorkDir\n"
+            "if ($Icon -and (Test-Path $Icon)) { $sc.IconLocation = $Icon }\n"
+            "$sc.Description = 'RomHactor native project launcher'\n"
+            "$sc.Save()\n"
+            "Write-Output $path\n"
+        )
+        try:
+            ps_path = project / "_create_shortcut.ps1"
+            ps_path.write_text(ps, encoding="utf-8")
+            cmd = [
+                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", str(ps_path),
+                "-Name", shortcut_name,
+                "-Target", target,
+                "-Arguments", arguments,
+                "-WorkDir", workdir,
+                "-Icon", target if getattr(sys, "frozen", False) else "",
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            try:
+                ps_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            if res.returncode != 0:
+                err = (res.stderr or res.stdout or "Unknown error").strip()
+                raise RuntimeError(err)
+            out_path = (res.stdout or "").strip().splitlines()[-1].strip() if res.stdout else str(Path.home() / "Desktop" / shortcut_name)
+            self.log(f"Desktop shortcut created: {out_path}")
+            self.log(f"  Target: {target}")
+            self.log(f"  Args: {arguments}")
+            self.status_text.set("Desktop shortcut created.")
+            messagebox.showinfo(APP_NAME, f"Desktop shortcut created:\n{out_path}\n\nThis will open the RomHactor native player for:\n{game_name}\n\nProject: {project}")
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Failed to create desktop shortcut: {e}")
+            self.log(f"Failed to create desktop shortcut: {e}")
+
     # ---------- Rebuild variant ----------
     def prepare_mod_project(self) -> None:
         try:
@@ -702,6 +812,6 @@ class RomHactorApp(tk.Tk):
         self.log("Rebuild requested: planned milestone (not implemented yet).")
 
 
-def run_gui(variant: str = "rebuild") -> None:
-    app = RomHactorApp(variant_key=variant)
+def run_gui(variant: str = "rebuild", project_dir: str | None = None, auto_launch: bool = False) -> None:
+    app = RomHactorApp(variant_key=variant, project_dir=project_dir, auto_launch=auto_launch)
     app.mainloop()
