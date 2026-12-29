@@ -574,21 +574,20 @@ class RomHactorApp(tk.Tk):
 
     def run_native_port(self) -> None:
         project = self._project_path()
-        manifest = project / "romhactor.project.json"
-        if not manifest.exists():
-            messagebox.showinfo(APP_NAME, "No prepared project found. Click 'Prepare Native Port Project' first.")
+        manifest_path = project / "romhactor.project.json"
+        extract_manifest = project / "romhactor.extract.json"
+        if not manifest_path.exists() and not extract_manifest.exists():
+            messagebox.showinfo(APP_NAME, "No prepared project found. Click 'Prepare Native Port Project' (or Extract) first.")
             return
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-        game = data.get("detected_name") or "this game"
-        messagebox.showinfo(
-            APP_NAME,
-            f"Native runtime not built yet for {game}.\n\n"
-            "What is ready now:\n"
-            "- ROM detection and asset extraction\n"
-            "- Project manifest/pipeline scaffold\n\n"
-            "Next milestone: implement the native Windows runtime/engine for the detected profile, then this button will build/run it natively (no emulator)."
-        )
-        self.log("Build/Run requested: native runtime not yet implemented for this profile (foundation stage).")
+        # Launch the native Windows player shell for the project.
+        try:
+            from .player import PlayerWindow
+            PlayerWindow(self, project)
+            self.log(f"Opened native player for project: {project}")
+            self.status_text.set("Native player opened.")
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Failed to open native player: {e}")
+            self.log(f"Failed to open native player: {e}")
 
     # ---------- Rebuild variant ----------
     def prepare_mod_project(self) -> None:
