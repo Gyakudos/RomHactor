@@ -32,3 +32,9 @@ Thumbs.db
 *.swp
 .vscode/
 .idea/
+# Local PyInstaller build artifacts (regeneratable)
+build/
+dist/
+*.spec
+romhactor_run_entry.py
+romhactor_rebuild_entry.py
