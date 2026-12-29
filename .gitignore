@@ -1,4 +1,4 @@
-﻿# ROMs / disc images / extracted game data (NEVER commit copyrighted game content)
+# ROMs / disc images / extracted game data (NEVER commit copyrighted game content)
 *.bin
 *.cue
 *.iso
@@ -36,5 +36,3 @@ Thumbs.db
 build/
 dist/
 *.spec
-romhactor_run_entry.py
-romhactor_rebuild_entry.py

@@ -643,16 +643,29 @@ class RomHactorApp(tk.Tk):
         safe_name = "".join(c for c in game_name if c not in '\\/:*?"<>|').strip() or "RomHactor Game"
         shortcut_name = f"{safe_name} (RomHactor).lnk"
 
-        # Build launch command
+        # Build launch command: boot straight into the player (not the builder window).
         if getattr(sys, "frozen", False):
-            target = sys.executable
-            arguments = f'--variant run --project "{project}" --launch'
-            workdir = str(Path(sys.executable).parent)
+            here = Path(sys.executable).parent
+            player_exe = here / "RomHactorPlayer.exe"
+            if player_exe.exists():
+                target = str(player_exe)
+                arguments = f'"{project}"'
+            else:
+                target = sys.executable
+                arguments = f'--variant run --project "{project}" --launch'
+            workdir = str(here)
         else:
-            target = sys.executable
             repo_root = Path(__file__).resolve().parents[2]
-            arguments = f'-m romhactor --variant run --project "{project}" --launch'
-            workdir = str(repo_root)
+            # prefer the built standalone player if it exists
+            player_exe = repo_root / "dist" / "RomHactorPlayer.exe"
+            if player_exe.exists():
+                target = str(player_exe)
+                arguments = f'"{project}"'
+                workdir = str(player_exe.parent)
+            else:
+                target = sys.executable
+                arguments = f'"{repo_root / "romhactor_player_entry.py"}" "{project}"'
+                workdir = str(repo_root)
 
         # Create shortcut via PowerShell/WScript.Shell (no extra deps)
         ps = (

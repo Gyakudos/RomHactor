@@ -1,4 +1,4 @@
-﻿# RomHactor
+# RomHactor
 
 **Version:** 001.000.000.2026 (Major.Minor.Sub.Year)
 
@@ -64,3 +64,11 @@ py -3 -m rombuilder.cli extract "C:\path\to\Mega Man Legends (USA).cue" -o .\ext
 - No ROMs, ISOs, BIN/CUE files, BIOS files, or extracted game assets are committed.
 - Users must supply their own legally obtained game media.
 - `.gitignore` blocks common ROM/disc/archive/extracted paths.
+
+
+## Native Player & Controller Config
+- **RomHactorPlayer.exe** (`romhactor_player_entry.py`) boots a prepared project straight into the native Windows player window (no builder UI).
+- **Controller Config** button in the player lets you bind PS1 buttons (Up/Down/Left/Right, Triangle/Circle/Cross/Square, L1/R1/L2/R2, Start/Select) to keyboard keys, with live joystick/gamepad detection. Settings are saved to `controls.json` inside the project folder.
+- **Create Desktop Shortcut** (RomHactor Run) now points to `RomHactorPlayer.exe` (when present) so double-clicking the desktop icon launches the player for that project.
+
+Current player stage: native host window, input bindings, and CD audio playback. Full game rendering/gameplay requires the native engine module for the specific title.
